@@ -2,7 +2,7 @@
 setlocal
 cd /d "%~dp0"
 
-echo %cmdcmdline% | "%SystemRoot%\System32ind.exe" /i "%~f0" >nul && set "DOUBLECLICK=1"
+echo %cmdcmdline% | "%SystemRoot%\System32\find.exe" /i "%~f0" >nul && set "DOUBLECLICK=1"
 
 where dotnet >nul 2>nul
 if errorlevel 1 (
