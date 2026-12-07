@@ -130,6 +130,7 @@ struct Runtime {
     last_sent: Option<String>,
 }
 
+const MOUSE_COUNT_SCALE: f32 = 40.0;
 const SPRING_TIMER_ID: usize = 1;
 const SPRING_TICK_MS: u32 = 16;
 
@@ -200,7 +201,7 @@ fn send_pad(runtime: &mut Runtime) {
     let lt = total[4] / 255.0;
     let rt = total[5] / 255.0;
 
-    let line = format!("{lx},{ly},{rx},{ry},{lt},{rt}\n");
+    let line = format!("{lx},{ly},{rx},{ry},{lt},{rt},0\n");
 
     if runtime.last_sent.as_deref() == Some(line.as_str()) {
         return;
@@ -237,6 +238,39 @@ fn shutdown(runtime: &mut Runtime) {
 
     let _ = runtime.child.kill();
     let _ = runtime.child.wait();
+}
+
+fn write_raw(shared: &Arc<Mutex<Runtime>>, line: &str) {
+    if let Ok(mut runtime) = shared.lock() {
+        let _ = runtime.bridge.write_all(line.as_bytes());
+        let _ = runtime.bridge.flush();
+        runtime.last_sent = None;
+    }
+}
+
+fn run_test(shared: &Arc<Mutex<Runtime>>) {
+    say!(
+        "Test: pressing A and sweeping the left stick for ~3 s. Keep the gamepad tester page focused.",
+        "Test: naciskam A i ruszam lewym drążkiem przez ~3 s. Miej otwartą stronę testera pada."
+    );
+    let step = Duration::from_millis(20);
+
+    for _ in 0..3 {
+        for i in 0..50 {
+            let t = i as f32 / 50.0 * std::f32::consts::TAU;
+            let x = 0.5 + 0.5 * t.sin();
+            let y = 0.5 + 0.5 * t.cos();
+            let a = if i < 25 { 1 } else { 0 };
+            write_raw(shared, &format!("{x},{y},0.5,0.5,0,0,{a}\n"));
+            thread::sleep(step);
+        }
+    }
+
+    write_raw(shared, "0.5,0.5,0.5,0.5,0,0,0\n");
+    if let Ok(mut runtime) = shared.lock() {
+        send_pad(&mut runtime);
+    }
+    say!("Test finished.", "Test zakończony.");
 }
 
 fn apply_spring(runtime: &mut Runtime) {
@@ -307,7 +341,7 @@ fn handle_mouse(runtime: &mut Runtime, device: isize, dx: i32, dy: i32, buttons:
     }
 
     if let Some(index) = axis_index(&config.axis_x) {
-        let delta = dx as f32 * config.sens_x;
+        let delta = dx as f32 * config.sens_x * MOUSE_COUNT_SCALE;
         values[index] += if index == 1 || index == 3 {
             -delta
         } else {
@@ -316,7 +350,7 @@ fn handle_mouse(runtime: &mut Runtime, device: isize, dx: i32, dy: i32, buttons:
     }
 
     if let Some(index) = axis_index(&config.axis_y) {
-        let delta = dy as f32 * config.sens_y;
+        let delta = dy as f32 * config.sens_y * MOUSE_COUNT_SCALE;
         values[index] += if index == 1 || index == 3 {
             -delta
         } else {
@@ -474,6 +508,7 @@ fn print_help() {
     say!("  sens <id> <X> <Y>                 sensitivity (0-20)", "  sens <id> <X> <Y>                 czułość (0-20)");
     say!("  spring <id> <0.0-0.95>            return-to-center strength (0 = off)", "  spring <id> <0.0-0.95>            siła powrotu do środka (0 = wyłączony)");
     say!("  btn <id> <LEFT|RIGHT|MIDDLE|X1|X2|NONE>   reset button", "  btn <id> <LEFT|RIGHT|MIDDLE|X1|X2|NONE>   przycisk resetu");
+    say!("  test                              press A + move left stick (wakes the pad in browsers)", "  test                              naciśnij A i ruszaj drążkiem (budzi pada w przeglądarce)");
     say!("  reset                             zero all axes", "  reset                             wyzeruj wszystkie osie");
     say!("  preset save <name>                save current mice as a preset", "  preset save <nazwa>               zapisz preset");
     say!("  preset load <name>                load a preset", "  preset load <nazwa>               wczytaj preset");
@@ -743,6 +778,11 @@ fn main() {
                 }
 
                 "help" => print_help(),
+
+                "test" => {
+                    drop(state);
+                    run_test(&command_state);
+                }
 
                 "lang" if args.len() == 2 => {
                     let code = args[1].to_lowercase();

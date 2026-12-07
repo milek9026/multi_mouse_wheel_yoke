@@ -15,29 +15,9 @@ var profile = ctx.GetProfile("xbox-360-wired")
 
 using var ctrl = ctx.CreateController(profile);
 
-Console.WriteLine("READY");
-
-string? line;
-
-while ((line = Console.ReadLine()) != null)
+HMGamepadState Build(float lx, float ly, float rx, float ry, float lt, float rt, bool a)
 {
-    if (line == "quit")
-        break;
-
-    string[] p = line.Split(',');
-
-    if (p.Length != 6)
-        continue;
-
-    if (!float.TryParse(p[0], CultureInfo.InvariantCulture, out float lx) ||
-        !float.TryParse(p[1], CultureInfo.InvariantCulture, out float ly) ||
-        !float.TryParse(p[2], CultureInfo.InvariantCulture, out float rx) ||
-        !float.TryParse(p[3], CultureInfo.InvariantCulture, out float ry) ||
-        !float.TryParse(p[4], CultureInfo.InvariantCulture, out float lt) ||
-        !float.TryParse(p[5], CultureInfo.InvariantCulture, out float rt))
-        continue;
-
-    var state = new HMGamepadState
+    var st = new HMGamepadState
     {
         Axes = HMGamepadStateHelpers.StandardAxes(
             profile,
@@ -49,6 +29,38 @@ while ((line = Console.ReadLine()) != null)
             rightTrigger: Math.Clamp(rt, 0f, 1f)
         )
     };
+    if (a)
+        st.Buttons = HMButton.A;
+    return st;
+}
 
+var neutral = Build(0.5f, 0.5f, 0.5f, 0.5f, 0f, 0f, false);
+ctrl.SubmitState(in neutral);
+
+Console.WriteLine("READY");
+
+string? line;
+
+while ((line = Console.ReadLine()) != null)
+{
+    if (line == "quit")
+        break;
+
+    string[] p = line.Split(',');
+
+    if (p.Length != 6 && p.Length != 7)
+        continue;
+
+    if (!float.TryParse(p[0], CultureInfo.InvariantCulture, out float lx) ||
+        !float.TryParse(p[1], CultureInfo.InvariantCulture, out float ly) ||
+        !float.TryParse(p[2], CultureInfo.InvariantCulture, out float rx) ||
+        !float.TryParse(p[3], CultureInfo.InvariantCulture, out float ry) ||
+        !float.TryParse(p[4], CultureInfo.InvariantCulture, out float lt) ||
+        !float.TryParse(p[5], CultureInfo.InvariantCulture, out float rt))
+        continue;
+
+    bool a = p.Length == 7 && p[6].Trim() == "1";
+
+    var state = Build(lx, ly, rx, ry, lt, rt, a);
     ctrl.SubmitState(in state);
 }

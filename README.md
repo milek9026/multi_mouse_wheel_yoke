@@ -18,7 +18,7 @@ mice ──Raw Input──► Rust app (main.rs) ──stdin "lx,ly,rx,ry,lt,rt"
 ```
 
 - **Rust app** – captures per-device mouse deltas, applies sensitivity/spring/reset, runs the interactive console.
-- **HidBridge** – small .NET 10 process that owns the HIDMaestro controller. Rust sends it one line per update with six comma-separated floats in the range `0.0–1.0`; sending `quit` makes it exit.
+- **HidBridge** – small .NET 10 process that owns the HIDMaestro controller. Rust sends it one line per update with six comma-separated floats in the range `0.0–1.0` plus a seventh `0`/`1` flag for button **A** (used by `test`); sending `quit` makes it exit.
 
 ## Features
 
@@ -31,6 +31,7 @@ Implemented in the code:
 - **Spring**: when set above 0, the mouse's axis deflection decays towards neutral on a ~16 ms timer.
 - **Reset button**: a mouse button (`LEFT`, `RIGHT`, `MIDDLE`, `X1`, `X2`) that zeroes that mouse's axes when pressed.
 - Neutral state: sticks centered (`0.5`), triggers at `0.0`.
+- `test` command that presses A and moves the left stick so browsers detect the pad.
 - Presets and a JSON config file.
 - Clean shutdown on `quit`, Ctrl+C, or end of stdin: config is saved and the bridge is asked to exit (killed after 3 s if it does not).
 - Bridge auto-discovery in `HidBridge\bin\Release\net10.0` (see below).
@@ -119,9 +120,10 @@ The bridge is started with its own folder as working directory.
 | `list` | Show configured mice and their settings |
 | `add <id>` / `remove <id>` | Add or remove a mouse configuration |
 | `bind <id> <axisX> <axisY>` | Bind movement to `LX LY RX RY LT RT` or `NONE` |
-| `sens <id> <x> <y>` | Sensitivity (0–20) |
+| `sens <id> <x> <y>` | Sensitivity (0–20). `1.0` = 40 stick units per mouse count (about 800 counts for full deflection) |
 | `spring <id> <0.0–0.95>` | Fraction of deflection removed every ~16 ms; `0` disables |
 | `btn <id> <button>` | Reset button: `LEFT RIGHT MIDDLE X1 X2 NONE` |
+| `test` | Press **A** and sweep the left stick for ~3 s. Use it to make a browser gamepad tester detect the pad |
 | `reset` (or `0`) | Zero all axes |
 | `save` | Write `config.json` |
 | `preset save <name>` / `preset load <name>` | Store / restore all mouse settings |
@@ -157,7 +159,7 @@ Mouse IDs are assigned in the order mice first move after start (1, 2, …). IDs
 }
 ```
 
-Axis values are accumulated deltas in the range ±32768 (sticks) or 0–255 (triggers), converted to `0.0–1.0` for the bridge. Mouse movement bound to `LY`/`RY` is sign-inverted before sending; the resulting stick direction in a game has not been verified.
+Axis values are accumulated mouse deltas multiplied by sensitivity and a fixed scale of 40, in the range ±32768 (sticks) or 0–255 (triggers), converted to `0.0–1.0` for the bridge. Mouse movement bound to `LY`/`RY` is sign-inverted before sending; the resulting stick direction in a game has not been verified.
 
 ## Project layout
 
@@ -185,6 +187,8 @@ multi_mouse_controller/
 | `UnauthorizedAccessException ... Run the program elevated` | Start the terminal as Administrator. |
 | Bridge build fails on `HIDMaestro.Core.dll` | Put the DLL in the project root (the `.csproj` references `../HIDMaestro.Core.dll`). |
 | `HidBridge exited before READY` | Read the bridge error printed above it (driver install, permissions, missing runtime). |
+| Website (gamepad tester) shows no controller | Browsers list a pad only after its first button press or axis movement. Open the tester page, run `test` in the app (as Administrator), or press a button / move a mouse bound to an axis. Also check `joy.cpl`: an `Xbox 360 Controller for Windows` must be listed. |
+| Sticks barely move | Raise sensitivity, e.g. `sens 1 3 3` |
 | Pad does not respond in a game | Verify bindings with `list`; check the controller in Windows `joy.cpl`. |
 
 ## Known limitations
