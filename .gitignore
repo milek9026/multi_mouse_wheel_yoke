@@ -7,6 +7,9 @@ HidBridge/obj/
 *.user
 .vs/
 
+# EXE copied to the project root by build.bat
+/multi_mouse_controller.exe
+
 # Runtime configuration (per-user)
 config.json
 

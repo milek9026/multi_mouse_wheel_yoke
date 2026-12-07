@@ -33,7 +33,8 @@ Implemented in the code:
 - Clean shutdown on `quit`, Ctrl+C, or end of stdin: config is saved and the bridge is asked to exit (killed after 3 s if it does not).
 - Bridge auto-discovery in `HidBridge\bin\Release\net10.0` (see below).
 
-> Console messages are currently in Polish. The `language` field in `config.json` is stored but not used yet.
+- Console language: **English (default)** and Polish. Switch at runtime with `lang en` / `lang pl`; the choice is stored in `config.json`.
+- The command list (`help`) is printed automatically at startup.
 
 ## Requirements
 
@@ -45,25 +46,48 @@ Implemented in the code:
 
 ## Build
 
+### Automatic (recommended)
+
+Place `HIDMaestro.Core.dll` in the project root (next to `Cargo.toml`), then run:
+
 ```powershell
-# 1. Place HIDMaestro.Core.dll in the project root (next to Cargo.toml)
-
-# 2. Build the bridge
-cd HidBridge
-dotnet build -c Release
-cd ..
-
-# 3. Build the Rust app
-cargo build --release
+.\build.bat
 ```
+
+The script builds the C# bridge, builds the Rust app in Release mode, and **copies `multi_mouse_controller.exe` to the project root**. It stops with an error if a step fails or if the DLL is missing.
+
+### Manual compilation
+
+1. Install the prerequisites listed above (Rust with MSVC toolchain, .NET 10 SDK).
+2. Put `HIDMaestro.Core.dll` in the project root.
+3. Build the bridge:
+   ```powershell
+   cd HidBridge
+   dotnet build -c Release
+   cd ..
+   ```
+   Output: `HidBridge\bin\Release\net10.0\HidBridge.exe`.
+4. Build the Rust app:
+   ```powershell
+   cargo build --release
+   ```
+   Output: `target\release\multi_mouse_controller.exe`.
+5. (Optional) Copy the EXE to the project root:
+   ```powershell
+   copy target\release\multi_mouse_controller.exe .
+   ```
+
+Either EXE location works, because the bridge is searched relative to the EXE's folder and its parent folders. `config.json` is created next to whichever EXE you run.
 
 ## Run
 
 Start from an **elevated** terminal:
 
 ```powershell
-.\target\release\multi_mouse_controller.exe
+.\multi_mouse_controller.exe
 ```
+
+(or `.	argetelease\multi_mouse_controller.exe` if you did not copy it). The command list is shown automatically on startup.
 
 The app looks for `HidBridge.exe` in this order and uses the first match:
 
@@ -86,7 +110,8 @@ The bridge is started with its own folder as working directory.
 | `reset` (or `0`) | Zero all axes |
 | `save` | Write `config.json` |
 | `preset save <name>` / `preset load <name>` | Store / restore all mouse settings |
-| `help` | Command list |
+| `lang <en\|pl>` | Switch console language |
+| `help` | Command list (also shown at startup) |
 | `quit` (or `exit`) | Save and exit |
 
 Example:
@@ -101,7 +126,7 @@ multi-mouse> preset save two-sticks
 multi-mouse> save
 ```
 
-Mouse IDs are assigned in the order mice first move after start (1, 2, …). IDs 1 and 2 are pre-configured by default (`LX/LY` and `RX/RY`). Move a mouse and watch the `Wykryto mysz <id>` message to learn its ID.
+Mouse IDs are assigned in the order mice first move after start (1, 2, …). IDs 1 and 2 are pre-configured by default (`LX/LY` and `RX/RY`). Move a mouse and watch the `Detected mouse <id>` message to learn its ID.
 
 ## Configuration
 
@@ -109,7 +134,7 @@ Mouse IDs are assigned in the order mice first move after start (1, 2, …). IDs
 
 ```json
 {
-  "language": "pl",
+  "language": "en",
   "active_mice": {
     "1": { "axis_x": "LX", "axis_y": "LY", "sens_x": 1.0, "sens_y": 1.0, "spring": 0.0, "reset_btn": "NONE" }
   },
@@ -124,10 +149,12 @@ Axis values are accumulated deltas in the range ±32768 (sticks) or 0–255 (tri
 ```
 multi_mouse_controller/
 ├── Cargo.toml
+├── build.bat                # builds bridge + app, copies EXE to root
 ├── main.rs                  # Rust app
 ├── HidBridge/
 │   ├── HidBridge.csproj
 │   └── Program.cs           # HIDMaestro bridge
+├── multi_mouse_controller.exe  # created by build.bat, not in git
 ├── HIDMaestro.Core.dll      # not in git – download separately
 └── .gitignore
 ```
@@ -136,10 +163,10 @@ multi_mouse_controller/
 
 | Problem | Fix |
 |---|---|
-| `Nie znaleziono HidBridge.exe` | Run `dotnet build -c Release` in `HidBridge`, or set `MMC_BRIDGE_PATH`. The error lists every path checked. |
+| `HidBridge.exe not found` | Run `dotnet build -c Release` in `HidBridge`, or set `MMC_BRIDGE_PATH`. The error lists every path checked. |
 | `UnauthorizedAccessException ... Run the program elevated` | Start the terminal as Administrator. |
 | Bridge build fails on `HIDMaestro.Core.dll` | Put the DLL in the project root (the `.csproj` references `../HIDMaestro.Core.dll`). |
-| `HidBridge zakończył działanie przed READY` | Read the bridge error printed above it (driver install, permissions, missing runtime). |
+| `HidBridge exited before READY` | Read the bridge error printed above it (driver install, permissions, missing runtime). |
 | Pad does not respond in a game | Verify bindings with `list`; check the controller in Windows `joy.cpl`. |
 
 ## Known limitations
@@ -149,7 +176,7 @@ multi_mouse_controller/
 - Raw Input cannot distinguish a laptop touchpad from a mouse reliably; absolute-position devices (e.g. remote desktop, touch) are ignored.
 - Mouse IDs depend on movement order and can change between runs.
 - Axes accumulate; without `spring` they stay deflected until `reset` or the reset button.
-- Console text is Polish only; `language` is unused.
+- Only English and Polish are available for console messages.
 - Only the `xbox-360-wired` profile is used.
 
 ## License
