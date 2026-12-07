@@ -1,4 +1,4 @@
-# Multi Mouse Controller
+# Multi Mouse Controller (multi_mouse_wheel_yoke)
 
 Drive a virtual **Xbox 360 controller** on Windows with **several mice at once**.
 
@@ -149,6 +149,7 @@ Axis values are accumulated deltas in the range ±32768 (sticks) or 0–255 (tri
 
 ```
 multi_mouse_controller/
+├── LICENSE
 ├── Cargo.toml
 ├── build.bat                # builds bridge + app, copies EXE to root
 ├── main.rs                  # Rust app
@@ -183,7 +184,7 @@ multi_mouse_controller/
 
 ## License
 
-No license has been chosen for this project's own code yet; until the author adds a `LICENSE` file, all rights are reserved by default. HIDMaestro is MIT-licensed and carries its own third-party notices (including usbip-win2); its license and notices are kept in `third_party/HIDMaestro/`. Keep them if you redistribute HIDMaestro.
+This project's code is released under the [MIT License](LICENSE). HIDMaestro is also MIT-licensed and carries its own third-party notices (including usbip-win2); its license and notices are kept in `third_party/HIDMaestro/`. Keep them if you redistribute HIDMaestro.
 
 ## Contributors
 
