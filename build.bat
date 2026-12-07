@@ -2,7 +2,7 @@
 setlocal
 cd /d "%~dp0"
 
-echo %cmdcmdline% | find /i "/c" >nul && set "DOUBLECLICK=1"
+echo %cmdcmdline% | find /i "%~f0" >nul && set "DOUBLECLICK=1"
 
 where dotnet >nul 2>nul
 if errorlevel 1 (
