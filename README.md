@@ -6,6 +6,8 @@ Drive a virtual **Xbox 360 controller** on Windows with **several mice at once**
 ![.NET](https://img.shields.io/badge/.NET-10-512BD4?logo=dotnet)
 ![Platform](https://img.shields.io/badge/platform-Windows-0078D6?logo=windows)
 ![HIDMaestro](https://img.shields.io/badge/virtual%20pad-HIDMaestro-lightgrey)
+![License](https://img.shields.io/github/license/milek9026/multi_mouse_wheel_yoke)
+![Release](https://img.shields.io/github/v/release/milek9026/multi_mouse_wheel_yoke?include_prereleases)
 
 Multi Mouse Controller reads every connected mouse separately through the Windows Raw Input API, maps each mouse's X/Y movement to controller axes, and forwards the combined state to a virtual Xbox 360 pad created by [HIDMaestro](https://github.com/hifihedgehog/HIDMaestro).
 
@@ -32,17 +34,29 @@ Implemented in the code:
 - Presets and a JSON config file.
 - Clean shutdown on `quit`, Ctrl+C, or end of stdin: config is saved and the bridge is asked to exit (killed after 3 s if it does not).
 - Bridge auto-discovery in `HidBridge\bin\Release\net10.0` (see below).
-
 - Console language: **English (default)** and Polish. Switch at runtime with `lang en` / `lang pl`; the choice is stored in `config.json`.
 - The command list (`help`) is printed automatically at startup.
+
+## Download (prebuilt)
+
+1. Download `multi_mouse_controller-v<version>-win-x64.zip` from [Releases](https://github.com/milek9026/multi_mouse_wheel_yoke/releases).
+2. Install the [.NET 10 Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) (`Microsoft.NETCore.App`, x64) if you do not have it.
+3. Extract the ZIP anywhere and keep its folder structure (`HidBridge\bin\Release\net10.0` must stay next to the EXE).
+4. Run `multi_mouse_controller.exe` from a terminal started **as Administrator**.
+
+The ZIP contains `HIDMaestro.Core.dll` (MIT) together with its license and third-party notices. The Rust EXE is linked with a static C runtime, so the Visual C++ Redistributable is not required.
 
 ## Requirements
 
 - Windows 10/11, x64.
 - **Administrator rights** – HIDMaestro needs an elevated token to create the controller and install its driver. Without it, `HidBridge.exe` exits with an `UnauthorizedAccessException` and the app stops.
+- [.NET 10 Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) to run the bridge.
+
+To build from source you also need:
+
 - [Rust](https://rustup.rs/) (stable, edition 2021) with the MSVC toolchain.
-- [.NET 10 SDK](https://dotnet.microsoft.com/download) to build the bridge (the .NET 10 runtime is enough to run it).
-- `HIDMaestro.Core.dll` (tested layout: v2.4.2) from the [HIDMaestro releases](https://github.com/hifihedgehog/HIDMaestro). It is **not** included in this repository.
+- [.NET 10 SDK](https://dotnet.microsoft.com/download) to build the bridge.
+- `HIDMaestro.Core.dll` (tested layout: v2.4.2) from the [HIDMaestro releases](https://github.com/hifihedgehog/HIDMaestro). It is **not** included in the source repository (it is included in release ZIPs).
 
 ## Build
 
@@ -151,6 +165,7 @@ Axis values are accumulated deltas in the range ±32768 (sticks) or 0–255 (tri
 multi_mouse_controller/
 ├── LICENSE
 ├── Cargo.toml
+├── .cargo/config.toml       # static CRT linking for MSVC
 ├── build.bat                # builds bridge + app, copies EXE to root
 ├── main.rs                  # Rust app
 ├── HidBridge/
@@ -174,7 +189,7 @@ multi_mouse_controller/
 
 ## Known limitations
 
-- **Not verified end-to-end.** The Rust app and bridge build, and the app finds and launches the bridge. Actual controller output with real mice has **not** been tested, because the bridge requires an elevated session that was not available during development of this revision.
+- **Not verified end-to-end.** The Rust app and bridge build, and the app finds and launches the bridge (also from an extracted release ZIP). Actual controller output with real mice has **not** been tested in an elevated session during development of this revision. Releases are marked as pre-release until that is confirmed.
 - Only buttons for *reset* are read from mice; mouse buttons are not mapped to controller buttons, and there is no D-pad/face-button emulation.
 - Raw Input cannot distinguish a laptop touchpad from a mouse reliably; absolute-position devices (e.g. remote desktop, touch) are ignored.
 - Mouse IDs depend on movement order and can change between runs.
