@@ -1,0 +1,166 @@
+# Multi Mouse Controller
+
+Drive a virtual **Xbox 360 controller** on Windows with **several mice at once**.
+
+![Rust](https://img.shields.io/badge/Rust-2021-orange?logo=rust)
+![.NET](https://img.shields.io/badge/.NET-10-512BD4?logo=dotnet)
+![Platform](https://img.shields.io/badge/platform-Windows-0078D6?logo=windows)
+![HIDMaestro](https://img.shields.io/badge/virtual%20pad-HIDMaestro-lightgrey)
+
+Multi Mouse Controller reads every connected mouse separately through the Windows Raw Input API, maps each mouse's X/Y movement to controller axes, and forwards the combined state to a virtual Xbox 360 pad created by [HIDMaestro](https://github.com/hifihedgehog/HIDMaestro).
+
+## Architecture
+
+```
+mice ──Raw Input──► Rust app (main.rs) ──stdin "lx,ly,rx,ry,lt,rt"──► HidBridge.exe (C#) ──► HIDMaestro ──► virtual Xbox 360 pad
+```
+
+- **Rust app** – captures per-device mouse deltas, applies sensitivity/spring/reset, runs the interactive console.
+- **HidBridge** – small .NET 10 process that owns the HIDMaestro controller. Rust sends it one line per update with six comma-separated floats in the range `0.0–1.0`; sending `quit` makes it exit.
+
+## Features
+
+Implemented in the code:
+
+- Per-mouse input via Windows Raw Input (each physical mouse is a separate device, identified by order of first movement).
+- Binding each mouse's X and Y movement to any of `LX LY RX RY LT RT` (or `NONE`).
+- Multiple mice can feed the same axis; their contributions are summed and clamped.
+- Per-mouse sensitivity for X and Y.
+- **Spring**: when set above 0, the mouse's axis deflection decays towards neutral on a ~16 ms timer.
+- **Reset button**: a mouse button (`LEFT`, `RIGHT`, `MIDDLE`, `X1`, `X2`) that zeroes that mouse's axes when pressed.
+- Neutral state: sticks centered (`0.5`), triggers at `0.0`.
+- Presets and a JSON config file.
+- Clean shutdown on `quit`, Ctrl+C, or end of stdin: config is saved and the bridge is asked to exit (killed after 3 s if it does not).
+- Bridge auto-discovery in `HidBridge\bin\Release\net10.0` (see below).
+
+> Console messages are currently in Polish. The `language` field in `config.json` is stored but not used yet.
+
+## Requirements
+
+- Windows 10/11, x64.
+- **Administrator rights** – HIDMaestro needs an elevated token to create the controller and install its driver. Without it, `HidBridge.exe` exits with an `UnauthorizedAccessException` and the app stops.
+- [Rust](https://rustup.rs/) (stable, edition 2021) with the MSVC toolchain.
+- [.NET 10 SDK](https://dotnet.microsoft.com/download) to build the bridge (the .NET 10 runtime is enough to run it).
+- `HIDMaestro.Core.dll` (tested layout: v2.4.2) from the [HIDMaestro releases](https://github.com/hifihedgehog/HIDMaestro). It is **not** included in this repository.
+
+## Build
+
+```powershell
+# 1. Place HIDMaestro.Core.dll in the project root (next to Cargo.toml)
+
+# 2. Build the bridge
+cd HidBridge
+dotnet build -c Release
+cd ..
+
+# 3. Build the Rust app
+cargo build --release
+```
+
+## Run
+
+Start from an **elevated** terminal:
+
+```powershell
+.\target\release\multi_mouse_controller.exe
+```
+
+The app looks for `HidBridge.exe` in this order and uses the first match:
+
+1. The path in the `MMC_BRIDGE_PATH` environment variable.
+2. `HidBridge\bin\Release\net10.0\HidBridge.exe` relative to the EXE's folder and up to four parent folders (so `target\release\...` finds the project root), then relative to the current directory.
+3. `HidBridge.exe` next to the main EXE.
+
+The bridge is started with its own folder as working directory.
+
+## Commands
+
+| Command | Description |
+|---|---|
+| `list` | Show configured mice and their settings |
+| `add <id>` / `remove <id>` | Add or remove a mouse configuration |
+| `bind <id> <axisX> <axisY>` | Bind movement to `LX LY RX RY LT RT` or `NONE` |
+| `sens <id> <x> <y>` | Sensitivity (0–20) |
+| `spring <id> <0.0–0.95>` | Fraction of deflection removed every ~16 ms; `0` disables |
+| `btn <id> <button>` | Reset button: `LEFT RIGHT MIDDLE X1 X2 NONE` |
+| `reset` (or `0`) | Zero all axes |
+| `save` | Write `config.json` |
+| `preset save <name>` / `preset load <name>` | Store / restore all mouse settings |
+| `help` | Command list |
+| `quit` (or `exit`) | Save and exit |
+
+Example:
+
+```text
+multi-mouse> bind 1 LX LY
+multi-mouse> bind 2 RX RY
+multi-mouse> sens 2 0.5 0.5
+multi-mouse> spring 1 0.1
+multi-mouse> btn 1 middle
+multi-mouse> preset save two-sticks
+multi-mouse> save
+```
+
+Mouse IDs are assigned in the order mice first move after start (1, 2, …). IDs 1 and 2 are pre-configured by default (`LX/LY` and `RX/RY`). Move a mouse and watch the `Wykryto mysz <id>` message to learn its ID.
+
+## Configuration
+
+`config.json` is stored next to the EXE and created on `save`/`quit`. If it is invalid, defaults are used and a warning is printed.
+
+```json
+{
+  "language": "pl",
+  "active_mice": {
+    "1": { "axis_x": "LX", "axis_y": "LY", "sens_x": 1.0, "sens_y": 1.0, "spring": 0.0, "reset_btn": "NONE" }
+  },
+  "presets": {}
+}
+```
+
+Axis values are accumulated deltas in the range ±32768 (sticks) or 0–255 (triggers), converted to `0.0–1.0` for the bridge. Mouse movement bound to `LY`/`RY` is sign-inverted before sending; the resulting stick direction in a game has not been verified.
+
+## Project layout
+
+```
+multi_mouse_controller/
+├── Cargo.toml
+├── main.rs                  # Rust app
+├── HidBridge/
+│   ├── HidBridge.csproj
+│   └── Program.cs           # HIDMaestro bridge
+├── HIDMaestro.Core.dll      # not in git – download separately
+└── .gitignore
+```
+
+## Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| `Nie znaleziono HidBridge.exe` | Run `dotnet build -c Release` in `HidBridge`, or set `MMC_BRIDGE_PATH`. The error lists every path checked. |
+| `UnauthorizedAccessException ... Run the program elevated` | Start the terminal as Administrator. |
+| Bridge build fails on `HIDMaestro.Core.dll` | Put the DLL in the project root (the `.csproj` references `../HIDMaestro.Core.dll`). |
+| `HidBridge zakończył działanie przed READY` | Read the bridge error printed above it (driver install, permissions, missing runtime). |
+| Pad does not respond in a game | Verify bindings with `list`; check the controller in Windows `joy.cpl`. |
+
+## Known limitations
+
+- **Not verified end-to-end.** The Rust app and bridge build, and the app finds and launches the bridge. Actual controller output with real mice has **not** been tested, because the bridge requires an elevated session that was not available during development of this revision.
+- Only buttons for *reset* are read from mice; mouse buttons are not mapped to controller buttons, and there is no D-pad/face-button emulation.
+- Raw Input cannot distinguish a laptop touchpad from a mouse reliably; absolute-position devices (e.g. remote desktop, touch) are ignored.
+- Mouse IDs depend on movement order and can change between runs.
+- Axes accumulate; without `spring` they stay deflected until `reset` or the reset button.
+- Console text is Polish only; `language` is unused.
+- Only the `xbox-360-wired` profile is used.
+
+## License
+
+No license has been chosen for this project's own code yet; until the author adds a `LICENSE` file, all rights are reserved by default. HIDMaestro is MIT-licensed and carries its own third-party notices (including usbip-win2); keep its `LICENSE` and `THIRD-PARTY-NOTICES.txt` if you redistribute it.
+
+## Credits / Acknowledgements
+
+- [HIDMaestro](https://github.com/hifihedgehog/HIDMaestro) by its contributors – virtual controller SDK and driver.
+- [`windows`](https://crates.io/crates/windows) crate by Microsoft, [`serde`](https://serde.rs/) and `serde_json`.
+
+## AI Disclosure
+
+Approximately 90% of the development process was AI-assisted. AI tools were used to support code generation, debugging, implementation planning, and documentation. The project was reviewed and developed through human direction and testing. This percentage is an estimate, not a measurement.
