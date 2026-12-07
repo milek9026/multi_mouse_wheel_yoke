@@ -87,7 +87,8 @@ Start from an **elevated** terminal:
 .\multi_mouse_controller.exe
 ```
 
-(or `.	argetelease\multi_mouse_controller.exe` if you did not copy it). The command list is shown automatically on startup.
+(or `.	arget
+elease\multi_mouse_controller.exe` if you did not copy it). The command list is shown automatically on startup.
 
 The app looks for `HidBridge.exe` in this order and uses the first match:
 
@@ -156,6 +157,7 @@ multi_mouse_controller/
 │   └── Program.cs           # HIDMaestro bridge
 ├── multi_mouse_controller.exe  # created by build.bat, not in git
 ├── HIDMaestro.Core.dll      # not in git – download separately
+├── third_party/HIDMaestro/  # HIDMaestro LICENSE and third-party notices
 └── .gitignore
 ```
 
@@ -181,7 +183,12 @@ multi_mouse_controller/
 
 ## License
 
-No license has been chosen for this project's own code yet; until the author adds a `LICENSE` file, all rights are reserved by default. HIDMaestro is MIT-licensed and carries its own third-party notices (including usbip-win2); keep its `LICENSE` and `THIRD-PARTY-NOTICES.txt` if you redistribute it.
+No license has been chosen for this project's own code yet; until the author adds a `LICENSE` file, all rights are reserved by default. HIDMaestro is MIT-licensed and carries its own third-party notices (including usbip-win2); its license and notices are kept in `third_party/HIDMaestro/`. Keep them if you redistribute HIDMaestro.
+
+## Contributors
+
+- [@milek9026](https://github.com/milek9026) – project author
+- Claude (Anthropic AI assistant) – code, debugging and documentation support (see [AI Disclosure](#ai-disclosure))
 
 ## Credits / Acknowledgements
 
