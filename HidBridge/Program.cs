@@ -1,6 +1,9 @@
 
 using HIDMaestro;
 using System.Globalization;
+using System.Runtime.Versioning;
+
+[assembly: SupportedOSPlatform("windows10.0.26100.0")]
 
 using var ctx = new HMContext();
 

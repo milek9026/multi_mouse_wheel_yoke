@@ -5,10 +5,46 @@ use std::{
     io::{self, BufRead, BufReader, Write},
     process::{Child, ChildStdin, Command, Stdio},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, OnceLock,
+    },
     thread,
     time::{Duration, Instant},
 };
+
+static LANG_PL: AtomicBool = AtomicBool::new(false);
+
+fn is_pl() -> bool {
+    LANG_PL.load(Ordering::Relaxed)
+}
+
+fn set_language(code: &str) -> bool {
+    match code {
+        "en" => LANG_PL.store(false, Ordering::Relaxed),
+        "pl" => LANG_PL.store(true, Ordering::Relaxed),
+        _ => return false,
+    }
+    true
+}
+
+macro_rules! say {
+    ($en:literal, $pl:literal $(, $a:expr)* $(,)?) => {
+        if is_pl() { println!($pl $(, $a)*) } else { println!($en $(, $a)*) }
+    };
+}
+
+macro_rules! esay {
+    ($en:literal, $pl:literal $(, $a:expr)* $(,)?) => {
+        if is_pl() { eprintln!($pl $(, $a)*) } else { eprintln!($en $(, $a)*) }
+    };
+}
+
+macro_rules! tr {
+    ($en:expr, $pl:expr) => {
+        if is_pl() { $pl } else { $en }
+    };
+}
 
 use windows::{
     core::PCWSTR,
@@ -76,7 +112,7 @@ impl Default for SavedData {
         mice.insert(2, b);
 
         Self {
-            language: "pl".into(),
+            language: "en".into(),
             active_mice: mice,
             presets: BTreeMap::new(),
         }
@@ -133,10 +169,10 @@ fn save(data: &SavedData, config_path: &std::path::Path) {
     match serde_json::to_string_pretty(data) {
         Ok(json) => {
             if let Err(e) = fs::write(config_path, json) {
-                eprintln!("Nie udało się zapisać konfiguracji: {e}");
+                esay!("Failed to save configuration: {e}", "Nie udało się zapisać konfiguracji: {e}");
             }
         }
-        Err(e) => eprintln!("Nie udało się przygotować konfiguracji: {e}"),
+        Err(e) => esay!("Failed to serialize configuration: {e}", "Nie udało się przygotować konfiguracji: {e}"),
     }
 }
 
@@ -171,12 +207,12 @@ fn send_pad(runtime: &mut Runtime) {
     }
 
     if let Err(e) = runtime.bridge.write_all(line.as_bytes()) {
-        eprintln!("Błąd wysyłania stanu kontrolera: {e}");
+        esay!("Failed to send controller state: {e}", "Błąd wysyłania stanu kontrolera: {e}");
         return;
     }
 
     if let Err(e) = runtime.bridge.flush() {
-        eprintln!("Błąd opróżniania bufora kontrolera: {e}");
+        esay!("Failed to flush controller state: {e}", "Błąd opróżniania bufora kontrolera: {e}");
         return;
     }
 
@@ -250,7 +286,7 @@ fn handle_mouse(runtime: &mut Runtime, device: isize, dx: i32, dy: i32, buttons:
             runtime.device_ids.insert(device, id);
             runtime.data.active_mice.entry(id).or_default();
             runtime.axes.entry(id).or_insert([0.0; 6]);
-            println!("Wykryto mysz {id}");
+            say!("Detected mouse {id}", "Wykryto mysz {id}");
             id
         }
     };
@@ -393,7 +429,11 @@ fn find_bridge(exe_dir: &Path) -> Result<PathBuf, String> {
         .ok_or_else(|| {
             let tried: Vec<String> = candidates.iter().map(|p| p.display().to_string()).collect();
             format!(
-                "Nie znaleziono HidBridge.exe. Zbuduj mostek (dotnet build -c Release w folderze HidBridge) lub ustaw MMC_BRIDGE_PATH. Sprawdzone ścieżki:\n  {}",
+                "{}\n  {}",
+                tr!(
+                    "HidBridge.exe not found. Build the bridge (dotnet build -c Release in the HidBridge folder) or set MMC_BRIDGE_PATH. Paths checked:",
+                    "Nie znaleziono HidBridge.exe. Zbuduj mostek (dotnet build -c Release w folderze HidBridge) lub ustaw MMC_BRIDGE_PATH. Sprawdzone ścieżki:"
+                ),
                 tried.join("\n  ")
             )
         })
@@ -403,10 +443,10 @@ fn start_bridge(exe_dir: &Path) -> Result<(Child, ChildStdin, BufReader<std::pro
     let bridge_exe = find_bridge(exe_dir)?;
     let bridge_dir = bridge_exe
         .parent()
-        .ok_or("Nie można ustalić folderu mostka")?
+        .ok_or(tr!("Cannot determine bridge folder", "Nie można ustalić folderu mostka"))?
         .to_path_buf();
 
-    println!("Uruchamiam mostek: {}", bridge_exe.display());
+    say!("Starting bridge: {}", "Uruchamiam mostek: {}", bridge_exe.display());
 
     let mut child = Command::new(&bridge_exe)
         .current_dir(&bridge_dir)
@@ -414,15 +454,32 @@ fn start_bridge(exe_dir: &Path) -> Result<(Child, ChildStdin, BufReader<std::pro
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .spawn()
-        .map_err(|e| format!("Nie udało się uruchomić HidBridge.exe: {e}"))?;
+        .map_err(|e| format!("{} {e}", tr!("Failed to start HidBridge.exe:", "Nie udało się uruchomić HidBridge.exe:")))?;
 
     let bridge_stdin = child.stdin.take()
-        .ok_or("Nie można otworzyć wejścia mostka")?;
+        .ok_or(tr!("Cannot open bridge stdin", "Nie można otworzyć wejścia mostka"))?;
 
     let stdout = child.stdout.take()
-        .ok_or("Nie można odczytać wyjścia mostka")?;
+        .ok_or(tr!("Cannot read bridge stdout", "Nie można odczytać wyjścia mostka"))?;
 
     Ok((child, bridge_stdin, BufReader::new(stdout)))
+}
+
+fn print_help() {
+    say!("Commands:", "Komendy:");
+    say!("  list                              show configured mice", "  list                              pokaż skonfigurowane myszy");
+    say!("  add <id>                          add a mouse configuration", "  add <id>                          dodaj konfigurację myszy");
+    say!("  remove <id>                       remove a mouse configuration", "  remove <id>                       usuń konfigurację myszy");
+    say!("  bind <id> <axisX> <axisY>         axes: LX LY RX RY LT RT NONE", "  bind <id> <ośX> <ośY>             osie: LX LY RX RY LT RT NONE");
+    say!("  sens <id> <X> <Y>                 sensitivity (0-20)", "  sens <id> <X> <Y>                 czułość (0-20)");
+    say!("  spring <id> <0.0-0.95>            return-to-center strength (0 = off)", "  spring <id> <0.0-0.95>            siła powrotu do środka (0 = wyłączony)");
+    say!("  btn <id> <LEFT|RIGHT|MIDDLE|X1|X2|NONE>   reset button", "  btn <id> <LEFT|RIGHT|MIDDLE|X1|X2|NONE>   przycisk resetu");
+    say!("  reset                             zero all axes", "  reset                             wyzeruj wszystkie osie");
+    say!("  preset save <name>                save current mice as a preset", "  preset save <nazwa>               zapisz preset");
+    say!("  preset load <name>                load a preset", "  preset load <nazwa>               wczytaj preset");
+    say!("  lang <en|pl>                      change language", "  lang <en|pl>                      zmień język");
+    say!("  save                              write config.json", "  save                              zapisz config.json");
+    say!("  quit                              save and exit", "  quit                              zapisz i wyjdź");
 }
 
 fn fail_shutdown(shared: &Arc<Mutex<Runtime>>) {
@@ -432,13 +489,30 @@ fn fail_shutdown(shared: &Arc<Mutex<Runtime>>) {
 }
 
 fn main() {
-    println!("Uruchamianie HIDMaestro...");
-
     let exe_dir = std::env::current_exe()
-        .expect("Nie można ustalić folderu programu")
+        .expect("cannot determine program path")
         .parent()
-        .expect("Brak folderu programu")
+        .expect("program has no parent folder")
         .to_path_buf();
+
+    let config_path = exe_dir.join("config.json");
+
+    let data = match fs::read_to_string(&config_path) {
+        Ok(text) => match serde_json::from_str::<SavedData>(&text) {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("Invalid config.json / Nieprawidłowy config.json ({e}). Using defaults / Używam ustawień domyślnych.");
+                SavedData::default()
+            }
+        },
+        Err(_) => SavedData::default(),
+    };
+
+    if !set_language(&data.language) {
+        set_language("en");
+    }
+
+    say!("Starting HIDMaestro...", "Uruchamianie HIDMaestro...");
 
     let (mut child, bridge_stdin, mut reader) = match start_bridge(&exe_dir) {
         Ok(result) => result,
@@ -452,37 +526,24 @@ fn main() {
 
     match reader.read_line(&mut ready) {
         Ok(0) => {
-            eprintln!("HidBridge zakończył działanie przed READY. HIDMaestro wymaga uruchomienia z uprawnieniami administratora (sprawdź komunikat powyżej).");
+            esay!("HidBridge exited before READY. HIDMaestro requires administrator rights (see the message above).", "HidBridge zakończył działanie przed READY. HIDMaestro wymaga uruchomienia z uprawnieniami administratora (sprawdź komunikat powyżej).");
             let _ = child.kill();
             std::process::exit(1);
         }
         Ok(_) if ready.trim() == "READY" => {}
         Ok(_) => {
-            eprintln!("HIDMaestro nie zgłosił READY. Odpowiedź: {}", ready.trim());
+            esay!("HIDMaestro did not report READY. Response: {}", "HIDMaestro nie zgłosił READY. Odpowiedź: {}", ready.trim());
             let _ = child.kill();
             std::process::exit(1);
         }
         Err(e) => {
-            eprintln!("Błąd odczytu READY: {e}");
+            esay!("Failed to read READY: {e}", "Błąd odczytu READY: {e}");
             let _ = child.kill();
             std::process::exit(1);
         }
     }
 
-    println!("HIDMaestro połączony.");
-
-    let config_path = exe_dir.join("config.json");
-
-    let data = match fs::read_to_string(&config_path) {
-        Ok(text) => match serde_json::from_str::<SavedData>(&text) {
-            Ok(d) => d,
-            Err(e) => {
-                eprintln!("Nieprawidłowy config.json ({e}). Używam ustawień domyślnych.");
-                SavedData::default()
-            }
-        },
-        Err(_) => SavedData::default(),
-    };
+    say!("HIDMaestro connected.", "HIDMaestro połączony.");
 
     let mut axes = BTreeMap::new();
     for id in data.active_mice.keys() {
@@ -502,6 +563,8 @@ fn main() {
 
     let shared = Arc::new(Mutex::new(runtime));
     let _ = GLOBAL.set(shared.clone());
+
+    print_help();
 
     let command_state = shared.clone();
 
@@ -540,7 +603,8 @@ fn main() {
             match args[0] {
                 "list" => {
                     for (id, config) in &state.data.active_mice {
-                        println!(
+                        say!(
+                            "Mouse {id}: X={} Y={} sensX={} sensY={} spring={} btn={}",
                             "Mysz {id}: X={} Y={} sensX={} sensY={} spring={} btn={}",
                             config.axis_x,
                             config.axis_y,
@@ -556,9 +620,9 @@ fn main() {
                     if let Ok(id) = args[1].parse::<usize>() {
                         state.data.active_mice.entry(id).or_default();
                         state.axes.entry(id).or_insert([0.0; 6]);
-                        println!("Dodano mysz {id}.");
+                        say!("Added mouse {id}.", "Dodano mysz {id}.");
                     } else {
-                        println!("Nieprawidłowe ID myszy.");
+                        say!("Invalid mouse ID.", "Nieprawidłowe ID myszy.");
                     }
                 }
 
@@ -566,7 +630,7 @@ fn main() {
                     if let Ok(id) = args[1].parse::<usize>() {
                         state.data.active_mice.remove(&id);
                         state.axes.remove(&id);
-                        println!("Usunięto konfigurację myszy {id}.");
+                        say!("Removed mouse {id} configuration.", "Usunięto konfigurację myszy {id}.");
                     }
                 }
 
@@ -583,12 +647,12 @@ fn main() {
                                 config.axis_y = y;
                                 state.axes.insert(id, [0.0; 6]);
                                 send_pad(&mut state);
-                                println!("Zmieniono mapowanie myszy {id}.");
+                                say!("Changed mapping of mouse {id}.", "Zmieniono mapowanie myszy {id}.");
                             } else {
-                                println!("Nie znaleziono myszy {id}.");
+                                say!("Mouse {id} not found.", "Nie znaleziono myszy {id}.");
                             }
                         } else {
-                            println!("Nieprawidłowa oś. Użyj LX, LY, RX, RY, LT, RT lub NONE.");
+                            say!("Invalid axis. Use LX, LY, RX, RY, LT, RT or NONE.", "Nieprawidłowa oś. Użyj LX, LY, RX, RY, LT, RT lub NONE.");
                         }
                     }
                 }
@@ -602,7 +666,7 @@ fn main() {
                                 if let Some(config) = state.data.active_mice.get_mut(&id) {
                                     config.sens_x = x.clamp(0.0, 20.0);
                                     config.sens_y = y.clamp(0.0, 20.0);
-                                    println!("Zmieniono czułość myszy {id}.");
+                                    say!("Changed sensitivity of mouse {id}.", "Zmieniono czułość myszy {id}.");
                                 }
                             }
                         }
@@ -616,7 +680,7 @@ fn main() {
                         if v.is_finite() {
                             if let Some(config) = state.data.active_mice.get_mut(&id) {
                                 config.spring = v.clamp(0.0, 0.95);
-                                println!("Ustawiono spring {:.2} dla myszy {id} (0 = wyłączony).", config.spring);
+                                say!("Set spring {:.2} for mouse {id} (0 = disabled).", "Ustawiono spring {:.2} dla myszy {id} (0 = wyłączony).", config.spring);
                             }
                         }
                     }
@@ -628,9 +692,9 @@ fn main() {
                             let name = args[2].to_uppercase();
                             if name == "NONE" || button_mask(&name).is_some() {
                                 config.reset_btn = name;
-                                println!("Ustawiono przycisk resetu myszy {id}.");
+                                say!("Set reset button of mouse {id}.", "Ustawiono przycisk resetu myszy {id}.");
                             } else {
-                                println!("Nieprawidłowy przycisk. Użyj LEFT, RIGHT, MIDDLE, X1, X2 lub NONE.");
+                                say!("Invalid button. Use LEFT, RIGHT, MIDDLE, X1, X2 or NONE.", "Nieprawidłowy przycisk. Użyj LEFT, RIGHT, MIDDLE, X1, X2 lub NONE.");
                             }
                         }
                     }
@@ -641,12 +705,12 @@ fn main() {
                         *axes = [0.0; 6];
                     }
                     send_pad(&mut state);
-                    println!("Wyzerowano osie.");
+                    say!("Axes reset.", "Wyzerowano osie.");
                 }
 
                 "save" => {
                     save(&state.data, &state.config_path);
-                    println!("Konfiguracja zapisana.");
+                    say!("Configuration saved.", "Konfiguracja zapisana.");
                 }
 
                 "preset" if args.len() == 3 => {
@@ -654,7 +718,7 @@ fn main() {
                         "save" => {
                             let current_mice = state.data.active_mice.clone();
                             state.data.presets.insert(args[2].to_string(), current_mice);
-                            println!("Preset zapisany.");
+                            say!("Preset saved.", "Preset zapisany.");
                         }
                         "load" => {
                             if let Some(preset) = state.data.presets.get(args[2]).cloned() {
@@ -669,38 +733,34 @@ fn main() {
                                 }
 
                                 send_pad(&mut state);
-                                println!("Preset wczytany.");
+                                say!("Preset loaded.", "Preset wczytany.");
                             } else {
-                                println!("Nie znaleziono presetu.");
+                                say!("Preset not found.", "Nie znaleziono presetu.");
                             }
                         }
-                        _ => println!("Użycie: preset save/load <nazwa>"),
+                        _ => say!("Usage: preset save/load <name>", "Użycie: preset save/load <nazwa>"),
                     }
                 }
 
-                "help" => {
-                    println!("Komendy:");
-                    println!("list");
-                    println!("add <id>");
-                    println!("remove <id>");
-                    println!("bind <id> <ośX> <ośY>");
-                    println!("sens <id> <X> <Y>");
-                    println!("spring <id> <0.0-0.95>");
-                    println!("btn <id> <LEFT|RIGHT|MIDDLE|X1|X2|NONE>");
-                    println!("reset");
-                    println!("preset save <nazwa>");
-                    println!("preset load <nazwa>");
-                    println!("save");
-                    println!("quit");
+                "help" => print_help(),
+
+                "lang" if args.len() == 2 => {
+                    let code = args[1].to_lowercase();
+                    if set_language(&code) {
+                        state.data.language = code;
+                        say!("Language set to English.", "Ustawiono język polski.");
+                    } else {
+                        say!("Unknown language. Use: lang en | lang pl", "Nieznany język. Użyj: lang en | lang pl");
+                    }
                 }
 
                 "quit" | "exit" => {
-                    println!("Zamykanie programu...");
+                    say!("Shutting down...", "Zamykanie programu...");
                     shutdown(&mut state);
                     std::process::exit(0);
                 }
 
-                _ => println!("Nieznana komenda. Wpisz help."),
+                _ => say!("Unknown command. Type help.", "Nieznana komenda. Wpisz help."),
             }
         }
     });
@@ -709,7 +769,7 @@ fn main() {
         let instance = match GetModuleHandleW(None) {
             Ok(module) => module,
             Err(e) => {
-                eprintln!("Nie można pobrać uchwytu modułu: {e}");
+                esay!("Cannot get module handle: {e}", "Nie można pobrać uchwytu modułu: {e}");
                 fail_shutdown(&shared);
                 return;
             }
@@ -726,7 +786,7 @@ fn main() {
         };
 
         if RegisterClassW(&wc) == 0 {
-            eprintln!("Nie udało się zarejestrować klasy okna.");
+            esay!("Failed to register window class.", "Nie udało się zarejestrować klasy okna.");
             fail_shutdown(&shared);
             return;
         }
@@ -744,7 +804,7 @@ fn main() {
         ) {
             Ok(hwnd) => hwnd,
             Err(e) => {
-                eprintln!("Nie udało się utworzyć okna Raw Input: {e}");
+                esay!("Failed to create Raw Input window: {e}", "Nie udało się utworzyć okna Raw Input: {e}");
                 fail_shutdown(&shared);
                 return;
             }
@@ -763,14 +823,14 @@ fn main() {
             &devices,
             std::mem::size_of::<RAWINPUTDEVICE>() as u32,
         ) {
-            eprintln!("Nie udało się zarejestrować myszy: {e}");
+            esay!("Failed to register mice for Raw Input: {e}", "Nie udało się zarejestrować myszy: {e}");
             fail_shutdown(&shared);
             return;
         }
 
         SetTimer(hwnd, SPRING_TIMER_ID, SPRING_TICK_MS, None);
 
-        println!("Raw Input aktywny. Wpisz help.");
+        say!("Raw Input active. Type help.", "Raw Input aktywny. Wpisz help.");
 
         let mut msg = MSG::default();
 
@@ -781,5 +841,5 @@ fn main() {
     }
 
     fail_shutdown(&shared);
-    println!("Program zakończony.");
+    say!("Program finished.", "Program zakończony.");
 }
