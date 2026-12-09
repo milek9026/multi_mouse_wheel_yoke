@@ -75,6 +75,8 @@ struct MouseConfig {
     sens_y: f32,
     spring: f32,
     reset_btn: String,
+    #[serde(default)]
+    buttons: BTreeMap<String, String>,
 }
 
 impl Default for MouseConfig {
@@ -86,6 +88,7 @@ impl Default for MouseConfig {
             sens_y: 1.0,
             spring: 0.0,
             reset_btn: "NONE".into(),
+            buttons: BTreeMap::new(),
         }
     }
 }
@@ -124,21 +127,34 @@ struct Runtime {
     device_ids: BTreeMap<isize, usize>,
     next_id: usize,
     axes: BTreeMap<usize, [f32; 6]>,
-    bridge: ChildStdin,
-    child: Child,
+    bridge: Box<dyn Write + Send>,
+    child: Option<Child>,
     config_path: PathBuf,
     last_sent: Option<String>,
+    held: BTreeMap<usize, u32>,
+    identify: Option<usize>,
+    monitor: bool,
+}
+
+struct DryRun;
+
+impl Write for DryRun {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        for l in String::from_utf8_lossy(buf).lines() {
+            println!("[dry-run] {l}");
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 const MOUSE_COUNT_SCALE: f32 = 40.0;
 const SPRING_TIMER_ID: usize = 1;
 const SPRING_TICK_MS: u32 = 16;
 
-const RI_MOUSE_LEFT_BUTTON_DOWN: u16 = 0x0001;
-const RI_MOUSE_RIGHT_BUTTON_DOWN: u16 = 0x0004;
-const RI_MOUSE_MIDDLE_BUTTON_DOWN: u16 = 0x0010;
-const RI_MOUSE_BUTTON_4_DOWN: u16 = 0x0040;
-const RI_MOUSE_BUTTON_5_DOWN: u16 = 0x0100;
 const MOUSE_MOVE_ABSOLUTE: u16 = 0x0001;
 
 static GLOBAL: OnceLock<Arc<Mutex<Runtime>>> = OnceLock::new();
@@ -155,13 +171,37 @@ fn axis_index(name: &str) -> Option<usize> {
     }
 }
 
-fn button_mask(name: &str) -> Option<u16> {
+const MOUSE_BUTTONS: [&str; 5] = ["LEFT", "RIGHT", "MIDDLE", "X1", "X2"];
+const RI_ANY_DOWN: u16 = 0x0001 | 0x0004 | 0x0010 | 0x0040 | 0x0100;
+
+fn button_flags(name: &str) -> Option<(u16, u16)> {
     match name {
-        "LEFT" => Some(RI_MOUSE_LEFT_BUTTON_DOWN),
-        "RIGHT" => Some(RI_MOUSE_RIGHT_BUTTON_DOWN),
-        "MIDDLE" => Some(RI_MOUSE_MIDDLE_BUTTON_DOWN),
-        "X1" => Some(RI_MOUSE_BUTTON_4_DOWN),
-        "X2" => Some(RI_MOUSE_BUTTON_5_DOWN),
+        "LEFT" => Some((0x0001, 0x0002)),
+        "RIGHT" => Some((0x0004, 0x0008)),
+        "MIDDLE" => Some((0x0010, 0x0020)),
+        "X1" => Some((0x0040, 0x0080)),
+        "X2" => Some((0x0100, 0x0200)),
+        _ => None,
+    }
+}
+
+fn pad_bit(name: &str) -> Option<u32> {
+    match name {
+        "A" => Some(1 << 0),
+        "B" => Some(1 << 1),
+        "X" => Some(1 << 2),
+        "Y" => Some(1 << 3),
+        "LB" => Some(1 << 4),
+        "RB" => Some(1 << 5),
+        "BACK" => Some(1 << 6),
+        "START" => Some(1 << 7),
+        "LS" => Some(1 << 8),
+        "RS" => Some(1 << 9),
+        "GUIDE" => Some(1 << 10),
+        "UP" => Some(1 << 16),
+        "DOWN" => Some(1 << 17),
+        "LEFT" => Some(1 << 18),
+        "RIGHT" => Some(1 << 19),
         _ => None,
     }
 }
@@ -201,7 +241,8 @@ fn send_pad(runtime: &mut Runtime) {
     let lt = total[4] / 255.0;
     let rt = total[5] / 255.0;
 
-    let line = format!("{lx},{ly},{rx},{ry},{lt},{rt},0\n");
+    let mask: u32 = runtime.held.values().fold(0, |acc, v| acc | v);
+    let line = format!("{lx},{ly},{rx},{ry},{lt},{rt},{mask}\n");
 
     if runtime.last_sent.as_deref() == Some(line.as_str()) {
         return;
@@ -225,9 +266,14 @@ fn shutdown(runtime: &mut Runtime) {
     let _ = runtime.bridge.write_all(b"quit\n");
     let _ = runtime.bridge.flush();
 
+    let child = match runtime.child.as_mut() {
+        Some(c) => c,
+        None => return,
+    };
+
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
-        match runtime.child.try_wait() {
+        match child.try_wait() {
             Ok(Some(_)) => return,
             Ok(None) if Instant::now() < deadline => {
                 thread::sleep(Duration::from_millis(50));
@@ -236,8 +282,8 @@ fn shutdown(runtime: &mut Runtime) {
         }
     }
 
-    let _ = runtime.child.kill();
-    let _ = runtime.child.wait();
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 fn write_raw(shared: &Arc<Mutex<Runtime>>, line: &str) {
@@ -312,6 +358,20 @@ unsafe extern "system" fn ctrl_handler(_ctrl_type: u32) -> BOOL {
 }
 
 fn handle_mouse(runtime: &mut Runtime, device: isize, dx: i32, dy: i32, buttons: u16) {
+    let activity = dx != 0 || dy != 0 || buttons & RI_ANY_DOWN != 0;
+
+    if let Some(target) = runtime.identify {
+        if activity {
+            runtime.identify = None;
+            runtime.device_ids.retain(|_, v| *v != target);
+            runtime.device_ids.insert(device, target);
+            runtime.data.active_mice.entry(target).or_default();
+            runtime.axes.entry(target).or_insert([0.0; 6]);
+            say!("This mouse is now mouse {target}.", "Ta mysz to teraz mysz {target}.");
+            return;
+        }
+    }
+
     let id = match runtime.device_ids.get(&device) {
         Some(id) => *id,
         None => {
@@ -325,20 +385,46 @@ fn handle_mouse(runtime: &mut Runtime, device: isize, dx: i32, dy: i32, buttons:
         }
     };
 
+    if runtime.monitor && (activity || buttons != 0) {
+        println!("[monitor] mouse {id} (device {device:#x}): dx={dx} dy={dy} buttons={buttons:#06x}");
+    }
+
     let config = match runtime.data.active_mice.get(&id).cloned() {
         Some(c) => c,
         None => return,
     };
 
-    let values = runtime.axes.entry(id).or_insert([0.0; 6]);
+    let mut reset = false;
 
-    if let Some(mask) = button_mask(&config.reset_btn) {
-        if buttons & mask != 0 {
-            *values = [0.0; 6];
-            send_pad(runtime);
-            return;
+    for &name in MOUSE_BUTTONS.iter() {
+        let (down, up) = match button_flags(name) {
+            Some(f) => f,
+            None => continue,
+        };
+        let pad = config.buttons.get(name).and_then(|p| pad_bit(p));
+
+        if buttons & down != 0 {
+            if config.reset_btn == name {
+                reset = true;
+            } else if let Some(bit) = pad {
+                *runtime.held.entry(id).or_insert(0) |= bit;
+            }
+        }
+
+        if buttons & up != 0 {
+            if let Some(bit) = pad {
+                *runtime.held.entry(id).or_insert(0) &= !bit;
+            }
         }
     }
+
+    if reset {
+        runtime.axes.insert(id, [0.0; 6]);
+        send_pad(runtime);
+        return;
+    }
+
+    let values = runtime.axes.entry(id).or_insert([0.0; 6]);
 
     if let Some(index) = axis_index(&config.axis_x) {
         let delta = dx as f32 * config.sens_x * MOUSE_COUNT_SCALE;
@@ -508,6 +594,10 @@ fn print_help() {
     say!("  sens <id> <X> <Y>                 sensitivity (0-20)", "  sens <id> <X> <Y>                 czułość (0-20)");
     say!("  spring <id> <0.0-0.95>            return-to-center strength (0 = off)", "  spring <id> <0.0-0.95>            siła powrotu do środka (0 = wyłączony)");
     say!("  btn <id> <LEFT|RIGHT|MIDDLE|X1|X2|NONE>   reset button", "  btn <id> <LEFT|RIGHT|MIDDLE|X1|X2|NONE>   przycisk resetu");
+    say!("  bindbtn <id> <mouseBtn> <padBtn>  map a mouse button to a pad button (LEFT RIGHT MIDDLE X1 X2 -> A B X Y LB RB BACK START LS RS GUIDE UP DOWN LEFT RIGHT NONE)", "  bindbtn <id> <przyciskMyszy> <przyciskPada>  przypisz przycisk myszy do przycisku pada (LEFT RIGHT MIDDLE X1 X2 -> A B X Y LB RB BACK START LS RS GUIDE UP DOWN LEFT RIGHT NONE)");
+    say!("  identify <id>                     then move/click the mouse that should become <id>", "  identify <id>                     potem ruszyj/kliknij mysz, która ma być <id>");
+    say!("  devices                           show detected mouse devices and their IDs", "  devices                           pokaż wykryte urządzenia myszy i ich ID");
+    say!("  monitor                           toggle live mouse event log (debug)", "  monitor                           włącz/wyłącz podgląd zdarzeń myszy (debug)");
     say!("  test                              press A + move left stick (wakes the pad in browsers)", "  test                              naciśnij A i ruszaj drążkiem (budzi pada w przeglądarce)");
     say!("  reset                             zero all axes", "  reset                             wyzeruj wszystkie osie");
     say!("  preset save <name>                save current mice as a preset", "  preset save <nazwa>               zapisz preset");
@@ -547,38 +637,49 @@ fn main() {
         set_language("en");
     }
 
-    say!("Starting HIDMaestro...", "Uruchamianie HIDMaestro...");
+    let dry_run = std::env::args().any(|a| a == "--dry-run");
 
-    let (mut child, bridge_stdin, mut reader) = match start_bridge(&exe_dir) {
-        Ok(result) => result,
-        Err(e) => {
-            eprintln!("{e}");
-            std::process::exit(1);
+    let (child, bridge): (Option<Child>, Box<dyn Write + Send>) = if dry_run {
+        say!(
+            "Dry-run mode: no HIDMaestro bridge is started; controller states are printed instead.",
+            "Tryb dry-run: mostek HIDMaestro nie jest uruchamiany; stany kontrolera są wypisywane."
+        );
+        (None, Box::new(DryRun))
+    } else {
+        say!("Starting HIDMaestro...", "Uruchamianie HIDMaestro...");
+
+        let (mut child, bridge_stdin, mut reader) = match start_bridge(&exe_dir) {
+            Ok(result) => result,
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        };
+
+        let mut ready = String::new();
+
+        match reader.read_line(&mut ready) {
+            Ok(0) => {
+                esay!("HidBridge exited before READY. HIDMaestro requires administrator rights (see the message above).", "HidBridge zakończył działanie przed READY. HIDMaestro wymaga uruchomienia z uprawnieniami administratora (sprawdź komunikat powyżej).");
+                let _ = child.kill();
+                std::process::exit(1);
+            }
+            Ok(_) if ready.trim() == "READY" => {}
+            Ok(_) => {
+                esay!("HIDMaestro did not report READY. Response: {}", "HIDMaestro nie zgłosił READY. Odpowiedź: {}", ready.trim());
+                let _ = child.kill();
+                std::process::exit(1);
+            }
+            Err(e) => {
+                esay!("Failed to read READY: {e}", "Błąd odczytu READY: {e}");
+                let _ = child.kill();
+                std::process::exit(1);
+            }
         }
+
+        say!("HIDMaestro connected.", "HIDMaestro połączony.");
+        (Some(child), Box::new(bridge_stdin))
     };
-
-    let mut ready = String::new();
-
-    match reader.read_line(&mut ready) {
-        Ok(0) => {
-            esay!("HidBridge exited before READY. HIDMaestro requires administrator rights (see the message above).", "HidBridge zakończył działanie przed READY. HIDMaestro wymaga uruchomienia z uprawnieniami administratora (sprawdź komunikat powyżej).");
-            let _ = child.kill();
-            std::process::exit(1);
-        }
-        Ok(_) if ready.trim() == "READY" => {}
-        Ok(_) => {
-            esay!("HIDMaestro did not report READY. Response: {}", "HIDMaestro nie zgłosił READY. Odpowiedź: {}", ready.trim());
-            let _ = child.kill();
-            std::process::exit(1);
-        }
-        Err(e) => {
-            esay!("Failed to read READY: {e}", "Błąd odczytu READY: {e}");
-            let _ = child.kill();
-            std::process::exit(1);
-        }
-    }
-
-    say!("HIDMaestro connected.", "HIDMaestro połączony.");
 
     let mut axes = BTreeMap::new();
     for id in data.active_mice.keys() {
@@ -590,10 +691,13 @@ fn main() {
         device_ids: BTreeMap::new(),
         next_id: 1,
         axes,
-        bridge: bridge_stdin,
+        bridge,
         child,
         config_path: config_path.clone(),
         last_sent: None,
+        held: BTreeMap::new(),
+        identify: None,
+        monitor: false,
     };
 
     let shared = Arc::new(Mutex::new(runtime));
@@ -639,14 +743,15 @@ fn main() {
                 "list" => {
                     for (id, config) in &state.data.active_mice {
                         say!(
-                            "Mouse {id}: X={} Y={} sensX={} sensY={} spring={} btn={}",
-                            "Mysz {id}: X={} Y={} sensX={} sensY={} spring={} btn={}",
+                            "Mouse {id}: X={} Y={} sensX={} sensY={} spring={} reset-btn={} buttons=[{}]",
+                            "Mysz {id}: X={} Y={} sensX={} sensY={} spring={} reset-btn={} przyciski=[{}]",
                             config.axis_x,
                             config.axis_y,
                             config.sens_x,
                             config.sens_y,
                             config.spring,
-                            config.reset_btn
+                            config.reset_btn,
+                            config.buttons.iter().map(|(m, p)| format!("{m}={p}")).collect::<Vec<_>>().join(",")
                         );
                     }
                 }
@@ -665,6 +770,7 @@ fn main() {
                     if let Ok(id) = args[1].parse::<usize>() {
                         state.data.active_mice.remove(&id);
                         state.axes.remove(&id);
+                        state.held.remove(&id);
                         say!("Removed mouse {id} configuration.", "Usunięto konfigurację myszy {id}.");
                     }
                 }
@@ -689,6 +795,59 @@ fn main() {
                         } else {
                             say!("Invalid axis. Use LX, LY, RX, RY, LT, RT or NONE.", "Nieprawidłowa oś. Użyj LX, LY, RX, RY, LT, RT lub NONE.");
                         }
+                    }
+                }
+
+                "bindbtn" if args.len() == 4 => {
+                    if let Ok(id) = args[1].parse::<usize>() {
+                        let mouse_btn = args[2].to_uppercase();
+                        let pad_btn = args[3].to_uppercase();
+
+                        if button_flags(&mouse_btn).is_none() {
+                            say!("Invalid mouse button. Use LEFT, RIGHT, MIDDLE, X1 or X2.", "Nieprawidłowy przycisk myszy. Użyj LEFT, RIGHT, MIDDLE, X1 lub X2.");
+                        } else if pad_btn != "NONE" && pad_bit(&pad_btn).is_none() {
+                            say!("Invalid pad button. Use A B X Y LB RB BACK START LS RS GUIDE UP DOWN LEFT RIGHT or NONE.", "Nieprawidłowy przycisk pada. Użyj A B X Y LB RB BACK START LS RS GUIDE UP DOWN LEFT RIGHT lub NONE.");
+                        } else if let Some(config) = state.data.active_mice.get_mut(&id) {
+                            if pad_btn == "NONE" {
+                                config.buttons.remove(&mouse_btn);
+                            } else {
+                                config.buttons.insert(mouse_btn.clone(), pad_btn.clone());
+                            }
+                            state.held.insert(id, 0);
+                            send_pad(&mut state);
+                            say!("Mouse {id}: {} -> {}.", "Mysz {id}: {} -> {}.", mouse_btn, pad_btn);
+                        } else {
+                            say!("Mouse {id} not found.", "Nie znaleziono myszy {id}.");
+                        }
+                    } else {
+                        say!("Invalid mouse ID.", "Nieprawidłowe ID myszy.");
+                    }
+                }
+
+                "identify" if args.len() == 2 => {
+                    if let Ok(id) = args[1].parse::<usize>() {
+                        state.identify = Some(id);
+                        say!("Move or click the mouse that should become mouse {id}...", "Ruszyj lub kliknij mysz, która ma być myszą {id}...");
+                    } else {
+                        say!("Invalid mouse ID.", "Nieprawidłowe ID myszy.");
+                    }
+                }
+
+                "devices" => {
+                    if state.device_ids.is_empty() {
+                        say!("No mouse input seen yet. Move a mouse.", "Brak wykrytych myszy. Ruszyj myszą.");
+                    }
+                    for (dev, id) in &state.device_ids {
+                        say!("  device {:#x} -> mouse {}", "  urządzenie {:#x} -> mysz {}", dev, id);
+                    }
+                }
+
+                "monitor" => {
+                    state.monitor = !state.monitor;
+                    if state.monitor {
+                        say!("Monitor ON.", "Podgląd WŁĄCZONY.");
+                    } else {
+                        say!("Monitor OFF.", "Podgląd WYŁĄCZONY.");
                     }
                 }
 
@@ -725,7 +884,7 @@ fn main() {
                     if let Ok(id) = args[1].parse::<usize>() {
                         if let Some(config) = state.data.active_mice.get_mut(&id) {
                             let name = args[2].to_uppercase();
-                            if name == "NONE" || button_mask(&name).is_some() {
+                            if name == "NONE" || button_flags(&name).is_some() {
                                 config.reset_btn = name;
                                 say!("Set reset button of mouse {id}.", "Ustawiono przycisk resetu myszy {id}.");
                             } else {
@@ -739,6 +898,7 @@ fn main() {
                     for axes in state.axes.values_mut() {
                         *axes = [0.0; 6];
                     }
+                    state.held.clear();
                     send_pad(&mut state);
                     say!("Axes reset.", "Wyzerowano osie.");
                 }
@@ -759,6 +919,7 @@ fn main() {
                             if let Some(preset) = state.data.presets.get(args[2]).cloned() {
                                 state.data.active_mice = preset;
                                 state.axes.clear();
+                                state.held.clear();
 
                                 let ids: Vec<_> =
                                     state.data.active_mice.keys().copied().collect();
@@ -882,4 +1043,144 @@ fn main() {
 
     fail_shutdown(&shared);
     say!("Program finished.", "Program zakończony.");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LEFT_DOWN: u16 = 0x0001;
+    const LEFT_UP: u16 = 0x0002;
+    const MIDDLE_DOWN: u16 = 0x0010;
+
+    fn runtime() -> Runtime {
+        let data = SavedData::default();
+        let mut axes = BTreeMap::new();
+        for id in data.active_mice.keys() {
+            axes.insert(*id, [0.0; 6]);
+        }
+        Runtime {
+            data,
+            device_ids: BTreeMap::new(),
+            next_id: 1,
+            axes,
+            bridge: Box::new(io::sink()),
+            child: None,
+            config_path: PathBuf::new(),
+            last_sent: None,
+            held: BTreeMap::new(),
+            identify: None,
+            monitor: false,
+        }
+    }
+
+    fn mask_of(rt: &Runtime) -> u32 {
+        rt.last_sent
+            .as_ref()
+            .unwrap()
+            .trim()
+            .rsplit(',')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    }
+
+    #[test]
+    fn movement_changes_axis_and_first_device_is_mouse_1() {
+        let mut rt = runtime();
+        handle_mouse(&mut rt, 100, 50, 0, 0);
+        assert_eq!(rt.device_ids.get(&100), Some(&1));
+        assert!(rt.axes[&1][0] > 0.0);
+    }
+
+    #[test]
+    fn reset_button_zeroes_only_that_mouse() {
+        let mut rt = runtime();
+        rt.data.active_mice.get_mut(&1).unwrap().reset_btn = "MIDDLE".into();
+        handle_mouse(&mut rt, 100, 50, 30, 0);
+        handle_mouse(&mut rt, 200, 20, 20, 0);
+        assert!(rt.axes[&1][0] != 0.0 && rt.axes[&2][2] != 0.0);
+
+        handle_mouse(&mut rt, 100, 0, 0, MIDDLE_DOWN);
+        assert_eq!(rt.axes[&1], [0.0; 6]);
+        assert!(rt.axes[&2][2] != 0.0);
+    }
+
+    #[test]
+    fn mouse_button_maps_to_pad_button_press_and_release() {
+        let mut rt = runtime();
+        rt.data.active_mice.get_mut(&1).unwrap().buttons.insert("LEFT".into(), "A".into());
+        handle_mouse(&mut rt, 100, 0, 0, LEFT_DOWN);
+        assert_eq!(mask_of(&rt), 1);
+        handle_mouse(&mut rt, 100, 0, 0, LEFT_UP);
+        assert_eq!(mask_of(&rt), 0);
+    }
+
+    #[test]
+    fn dpad_and_multiple_mice_buttons_combine() {
+        let mut rt = runtime();
+        rt.data.active_mice.get_mut(&1).unwrap().buttons.insert("LEFT".into(), "UP".into());
+        rt.data.active_mice.get_mut(&2).unwrap().buttons.insert("LEFT".into(), "B".into());
+        handle_mouse(&mut rt, 100, 0, 0, 0);
+        handle_mouse(&mut rt, 200, 0, 0, 0);
+        handle_mouse(&mut rt, 100, 0, 0, LEFT_DOWN);
+        handle_mouse(&mut rt, 200, 0, 0, LEFT_DOWN);
+        assert_eq!(mask_of(&rt), (1 << 16) | 2);
+        handle_mouse(&mut rt, 100, 0, 0, LEFT_UP);
+        assert_eq!(mask_of(&rt), 2);
+    }
+
+    #[test]
+    fn reset_button_takes_precedence_over_pad_mapping() {
+        let mut rt = runtime();
+        {
+            let cfg = rt.data.active_mice.get_mut(&1).unwrap();
+            cfg.reset_btn = "LEFT".into();
+            cfg.buttons.insert("LEFT".into(), "A".into());
+        }
+        handle_mouse(&mut rt, 100, 10, 0, 0);
+        handle_mouse(&mut rt, 100, 0, 0, LEFT_DOWN);
+        assert_eq!(rt.axes[&1], [0.0; 6]);
+        assert_eq!(mask_of(&rt), 0);
+    }
+
+    #[test]
+    fn identify_assigns_next_active_device_to_requested_id() {
+        let mut rt = runtime();
+        handle_mouse(&mut rt, 100, 1, 0, 0);
+        rt.identify = Some(2);
+        handle_mouse(&mut rt, 100, 1, 0, 0);
+        assert_eq!(rt.device_ids.get(&100), Some(&2));
+        assert!(rt.identify.is_none());
+        handle_mouse(&mut rt, 100, 10, 0, 0);
+        assert!(rt.axes[&2][2] != 0.0);
+    }
+
+    #[test]
+    fn identify_creates_config_for_new_id() {
+        let mut rt = runtime();
+        rt.identify = Some(7);
+        handle_mouse(&mut rt, 555, 0, 0, LEFT_DOWN);
+        assert_eq!(rt.device_ids.get(&555), Some(&7));
+        assert!(rt.data.active_mice.contains_key(&7));
+    }
+
+    #[test]
+    fn old_config_without_buttons_field_still_loads() {
+        let json = r#"{"language":"en","active_mice":{"1":{"axis_x":"LX","axis_y":"LY","sens_x":1.0,"sens_y":1.0,"spring":0.0,"reset_btn":"NONE"}},"presets":{}}"#;
+        let data: SavedData = serde_json::from_str(json).unwrap();
+        assert!(data.active_mice[&1].buttons.is_empty());
+    }
+
+    #[test]
+    fn button_and_pad_names_are_recognised() {
+        for b in MOUSE_BUTTONS {
+            assert!(button_flags(b).is_some());
+        }
+        for p in ["A", "B", "X", "Y", "LB", "RB", "BACK", "START", "LS", "RS", "GUIDE", "UP", "DOWN", "LEFT", "RIGHT"] {
+            assert!(pad_bit(p).is_some());
+        }
+        assert!(pad_bit("Z").is_none());
+    }
 }

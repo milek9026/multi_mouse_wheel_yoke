@@ -18,7 +18,7 @@ mice ──Raw Input──► Rust app (main.rs) ──stdin "lx,ly,rx,ry,lt,rt"
 ```
 
 - **Rust app** – captures per-device mouse deltas, applies sensitivity/spring/reset, runs the interactive console.
-- **HidBridge** – small .NET 10 process that owns the HIDMaestro controller. Rust sends it one line per update with six comma-separated floats in the range `0.0–1.0` plus a seventh `0`/`1` flag for button **A** (used by `test`); sending `quit` makes it exit.
+- **HidBridge** – small .NET 10 process that owns the HIDMaestro controller. Rust sends it one line per update with six comma-separated floats in the range `0.0–1.0` plus a seventh integer: a bitmask of pressed pad buttons (bit 0 = A, 1 = B, 2 = X, 3 = Y, 4 = LB, 5 = RB, 6 = Back, 7 = Start, 8 = LS, 9 = RS, 10 = Guide, bits 16–19 = D-pad up/down/left/right); sending `quit` makes it exit.
 
 ## Features
 
@@ -29,7 +29,10 @@ Implemented in the code:
 - Multiple mice can feed the same axis; their contributions are summed and clamped.
 - Per-mouse sensitivity for X and Y.
 - **Spring**: when set above 0, the mouse's axis deflection decays towards neutral on a ~16 ms timer.
-- **Reset button**: a mouse button (`LEFT`, `RIGHT`, `MIDDLE`, `X1`, `X2`) that zeroes that mouse's axes when pressed.
+- **Reset button**: a mouse button (`LEFT`, `RIGHT`, `MIDDLE`, `X1`, `X2`) that zeroes that mouse's axes when pressed (`btn`).
+- **Button mapping**: map a mouse button to a pad button (`A B X Y LB RB BACK START LS RS GUIDE UP DOWN LEFT RIGHT`) with `bindbtn`; presses and releases follow the mouse button, buttons from several mice are combined. The reset button takes precedence over a mapping on the same mouse button.
+- **Mouse identification**: `identify <id>` assigns the mouse you move next to that ID; `devices` and `monitor` show what is detected.
+- `--dry-run` flag: runs without the HIDMaestro bridge and prints the controller states, so input handling can be tried without administrator rights.
 - Neutral state: sticks centered (`0.5`), triggers at `0.0`.
 - `test` command that presses A and moves the left stick so browsers detect the pad.
 - Presets and a JSON config file.
@@ -123,6 +126,10 @@ The bridge is started with its own folder as working directory.
 | `sens <id> <x> <y>` | Sensitivity (0–20). `1.0` = 40 stick units per mouse count (about 800 counts for full deflection) |
 | `spring <id> <0.0–0.95>` | Fraction of deflection removed every ~16 ms; `0` disables |
 | `btn <id> <button>` | Reset button: `LEFT RIGHT MIDDLE X1 X2 NONE` |
+| `bindbtn <id> <mouseBtn> <padBtn>` | Map a mouse button (`LEFT RIGHT MIDDLE X1 X2`) to a pad button (`A B X Y LB RB BACK START LS RS GUIDE UP DOWN LEFT RIGHT`), or `NONE` to unmap |
+| `identify <id>` | Then move or click the mouse that should become `<id>` |
+| `devices` | Show detected mouse devices and the IDs they got |
+| `monitor` | Toggle a live log of mouse events (debug) |
 | `test` | Press **A** and sweep the left stick for ~3 s. Use it to make a browser gamepad tester detect the pad |
 | `reset` (or `0`) | Zero all axes |
 | `save` | Write `config.json` |
@@ -139,11 +146,13 @@ multi-mouse> bind 2 RX RY
 multi-mouse> sens 2 0.5 0.5
 multi-mouse> spring 1 0.1
 multi-mouse> btn 1 middle
+multi-mouse> bindbtn 1 left a
+multi-mouse> bindbtn 1 right rb
 multi-mouse> preset save two-sticks
 multi-mouse> save
 ```
 
-Mouse IDs are assigned in the order mice first move after start (1, 2, …). IDs 1 and 2 are pre-configured by default (`LX/LY` and `RX/RY`). Move a mouse and watch the `Detected mouse <id>` message to learn its ID.
+Mouse IDs are assigned in the order mice first produce input after start (1, 2, …). IDs 1 and 2 are pre-configured by default (`LX/LY` and `RX/RY`). **Settings only apply to the ID of the mouse that really produces the input**, and one physical mouse can show up as several devices, so check which ID a mouse got: watch the `Detected mouse <id>` message, run `devices` or `monitor`, or force an assignment with `identify <id>` and then move the mouse you want.
 
 ## Configuration
 
@@ -153,7 +162,7 @@ Mouse IDs are assigned in the order mice first move after start (1, 2, …). IDs
 {
   "language": "en",
   "active_mice": {
-    "1": { "axis_x": "LX", "axis_y": "LY", "sens_x": 1.0, "sens_y": 1.0, "spring": 0.0, "reset_btn": "NONE" }
+    "1": { "axis_x": "LX", "axis_y": "LY", "sens_x": 1.0, "sens_y": 1.0, "spring": 0.0, "reset_btn": "NONE", "buttons": { "LEFT": "A" } }
   },
   "presets": {}
 }
@@ -188,13 +197,15 @@ multi_mouse_controller/
 | Bridge build fails on `HIDMaestro.Core.dll` | Put the DLL in the project root (the `.csproj` references `../HIDMaestro.Core.dll`). |
 | `HidBridge exited before READY` | Read the bridge error printed above it (driver install, permissions, missing runtime). |
 | Website (gamepad tester) shows no controller | Browsers list a pad only after its first button press or axis movement. Open the tester page, run `test` in the app (as Administrator), or press a button / move a mouse bound to an axis. Also check `joy.cpl`: an `Xbox 360 Controller for Windows` must be listed. |
+| `btn` / `bindbtn` / `bind` seem to do nothing | You are probably configuring a different mouse ID than the mouse you use. Run `devices` or `monitor`, or `identify <id>` and move your mouse. |
 | Sticks barely move | Raise sensitivity, e.g. `sens 1 3 3` |
 | Pad does not respond in a game | Verify bindings with `list`; check the controller in Windows `joy.cpl`. |
 
 ## Known limitations
 
-- **Not verified end-to-end.** The Rust app and bridge build, and the app finds and launches the bridge (also from an extracted release ZIP). Actual controller output with real mice has **not** been tested in an elevated session during development of this revision. Releases are marked as pre-release until that is confirmed.
-- Only buttons for *reset* are read from mice; mouse buttons are not mapped to controller buttons, and there is no D-pad/face-button emulation.
+- **Not verified end-to-end.** The Rust app and bridge build, and the app finds and launches the bridge (also from an extracted release ZIP). Actual controller output with real mice has **not** been tested in an elevated session during development of this revision. Reset-by-button, button mapping and `identify` are covered by unit tests (`cargo test --release`) and were exercised with injected mouse input in `--dry-run` mode only; they have not been confirmed on a real controller yet. Releases are marked as pre-release until that is confirmed.
+- Mouse buttons also act in Windows as usual (a click still clicks); the wheel is not mapped.
+- Button and D-pad output reaches HIDMaestro, but how a game or tester reads the D-pad (hat) has not been verified.
 - Raw Input cannot distinguish a laptop touchpad from a mouse reliably; absolute-position devices (e.g. remote desktop, touch) are ignored.
 - Mouse IDs depend on movement order and can change between runs.
 - Axes accumulate; without `spring` they stay deflected until `reset` or the reset button.
