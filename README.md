@@ -203,7 +203,7 @@ multi_mouse_controller/
 
 ## Known limitations
 
-- **Not verified end-to-end.** The Rust app and bridge build, and the app finds and launches the bridge (also from an extracted release ZIP). Actual controller output with real mice has **not** been tested in an elevated session during development of this revision. Reset-by-button, button mapping and `identify` are covered by unit tests (`cargo test --release`) and were exercised with injected mouse input in `--dry-run` mode only; they have not been confirmed on a real controller yet. Releases are marked as pre-release until that is confirmed.
+- **Not verified end-to-end.** The Rust app and bridge build, and the app finds and launches the bridge (also from an extracted release ZIP). Actual controller output with real mice has **not** been tested in an elevated session during development of this revision. Reset-by-button, button mapping and `identify` are covered by unit tests (`cargo test --release`) and were exercised with injected mouse input in `--dry-run` mode only; they have not been confirmed on a real controller yet. Please report results in Issues.
 - Mouse buttons also act in Windows as usual (a click still clicks); the wheel is not mapped.
 - Button and D-pad output reaches HIDMaestro, but how a game or tester reads the D-pad (hat) has not been verified.
 - Raw Input cannot distinguish a laptop touchpad from a mouse reliably; absolute-position devices (e.g. remote desktop, touch) are ignored.
